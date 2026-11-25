@@ -2,7 +2,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useSession, signOut } from "next-auth/react";
 import SignInModal from "@/components/common/SignInModal";
 import { TEXT_SIZE_PRESETS, TEXT_ALIGN_PRESETS } from "../fields/flexibleSize";
@@ -59,20 +59,50 @@ import { useThemeColors } from "../theme/ThemeColorsContext";
 // Dropdown uses position:"fixed" computed from getBoundingClientRect()
 // on click, not "absolute" — escapes a Section ancestor's hardcoded
 // overflow:"hidden", same reasoning as Menu's dropdown.
+//
+// SCROLL COLORS: like Menu, the Button detects scrolling ITSELF
+// (window scroll listener) and swaps to the "after scroll" text /
+// background / border colors. It does not depend on a parent Section
+// setting CSS variables (the "Inherit" preset still works for
+// backwards compatibility).
 
-// colorField's "Inherit" preset is stored as {type:"custom",
-// value:"inherit"} (colorField always wraps preset selections in this
-// shape), NOT the plain string "inherit" — comparing the raw prop
-// directly against "inherit" silently fails and falls through to
-// resolveColor(), which returns the literal CSS keyword `inherit`
-// (valid CSS, but "inherit from parent element" — an unrelated
-// mechanism from the intended CSS variable) instead of ever reading
-// the variable. Module-scoped so both ButtonRender and
-// ButtonBlockRender (the logged-in branch) can use it.
+// colorField's presets are stored as {type:"custom", value:"..."}
+// (colorField always wraps preset selections in this shape), NOT the
+// plain string — comparing the raw prop directly against "inherit"
+// silently fails and falls through to resolveColor(), which returns
+// the literal CSS keyword `inherit` (valid CSS, but "inherit from
+// parent element" — an unrelated mechanism from the intended CSS
+// variable) instead of ever reading the variable. Module-scoped so
+// both ButtonRender and ButtonBlockRender (the logged-in branch) can
+// use these.
 function isInheritColor(v) {
   return (
     v === "inherit" || (v && typeof v === "object" && v.value === "inherit")
   );
+}
+
+// "Same as normal" preset for the after-scroll color fields.
+function isSameColor(v) {
+  return !v || v === "same" || (typeof v === "object" && v.value === "same");
+}
+
+// Tracks whether the page has been scrolled past `threshold` px. Uses
+// the element's own window so it also works inside Puck's editor
+// iframe, and runs once on mount so a page that loads already
+// scrolled (refresh mid-page) gets the right color. `rerunKey` lets
+// the caller re-attach when the ref'd element appears later (e.g.
+// logged-out -> logged-in swap).
+function useScrolled(ref, threshold, rerunKey) {
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const win = ref.current?.ownerDocument?.defaultView || window;
+    const limit = Number(threshold) || 0;
+    const onScroll = () => setScrolled(win.scrollY > limit);
+    onScroll();
+    win.addEventListener("scroll", onScroll, { passive: true });
+    return () => win.removeEventListener("scroll", onScroll);
+  }, [ref, threshold, rerunKey]);
+  return scrolled;
 }
 
 function buttonFieldSet({ hideHref = false } = {}) {
@@ -117,6 +147,30 @@ function buttonFieldSet({ hideHref = false } = {}) {
       { label: "Brand blue", value: "#2563eb" },
       { label: "Dark", value: "#111827" },
     ]),
+    scrolledTextColor: colorField("Text Color (after scroll)", [
+      { label: "Same as normal", value: "same" },
+      { label: "White", value: "#ffffff" },
+      { label: "Brand blue", value: "#2563eb" },
+      { label: "Dark", value: "#111827" },
+    ]),
+    scrolledBgColor: colorField("Background Color (after scroll)", [
+      { label: "Same as normal", value: "same" },
+      { label: "Brand blue", value: "#2563eb" },
+      { label: "Dark", value: "#111827" },
+      { label: "White", value: "#ffffff" },
+      { label: "Emerald", value: "#10b981" },
+    ]),
+    scrolledBorderColor: colorField("Border Color (after scroll)", [
+      { label: "Same as normal", value: "same" },
+      { label: "Brand blue", value: "#2563eb" },
+      { label: "Dark", value: "#111827" },
+      { label: "White", value: "#ffffff" },
+    ]),
+    scrollThreshold: {
+      type: "number",
+      label: "Scroll distance before color changes (px)",
+      min: 0,
+    },
     weight: {
       type: "select",
       label: "Font Weight",
@@ -176,6 +230,10 @@ function buttonDefaultProps() {
     bgColor: "#2563eb",
     bgOpacity: "100",
     textColor: "#ffffff",
+    scrolledTextColor: "same",
+    scrolledBgColor: "same",
+    scrolledBorderColor: "same",
+    scrollThreshold: 10,
     weight: "font-medium",
     textCase: "none",
     icon: "",
@@ -217,6 +275,10 @@ function ButtonRender({
   bgColor,
   bgOpacity,
   textColor,
+  scrolledTextColor,
+  scrolledBgColor,
+  scrolledBorderColor,
+  scrollThreshold = 10,
   weight,
   textCase,
   icon,
@@ -245,11 +307,23 @@ function ButtonRender({
   shadow,
 }) {
   const { themeColors, themeFonts } = useThemeColors();
+  const wrapRef = useRef(null);
+  const scrolled = useScrolled(wrapRef, scrollThreshold, as);
   const scopedClass = `pb-button-${id}`;
-  const resolvedBgHex = resolveColor(bgColor, themeColors);
-  const resolvedTextHex = isInheritColor(textColor)
+
+  const activeBgColor =
+    scrolled && !isSameColor(scrolledBgColor) ? scrolledBgColor : bgColor;
+  const activeTextColor =
+    scrolled && !isSameColor(scrolledTextColor) ? scrolledTextColor : textColor;
+  const activeBorderColor =
+    scrolled && !isSameColor(scrolledBorderColor)
+      ? scrolledBorderColor
+      : borderColor;
+
+  const resolvedBgHex = resolveColor(activeBgColor, themeColors);
+  const resolvedTextHex = isInheritColor(activeTextColor)
     ? "var(--pb-scroll-text-color, #ffffff)"
-    : resolveColor(textColor, themeColors);
+    : resolveColor(activeTextColor, themeColors);
   const resolvedBg =
     variant === "filled"
       ? hexToRgba(resolvedBgHex, parseInt(bgOpacity, 10))
@@ -292,7 +366,7 @@ function ButtonRender({
   );
 
   return (
-    <div className={`${scopedClass}-wrap`}>
+    <div className={`${scopedClass}-wrap`} ref={wrapRef}>
       <ResponsiveStyle
         className={`${scopedClass}-wrap`}
         entries={[{ property: "text-align", value: align }]}
@@ -306,11 +380,14 @@ function ButtonRender({
           ...borderToEntries({
             borderWidth,
             borderStyle,
-            borderColor,
+            borderColor: activeBorderColor,
             borderRadius,
           }),
         ]}
       />
+      {/* Smooth fade between normal / scrolled colors. Placed BEFORE
+          hoverCss so the hover transition setting wins when enabled. */}
+      <style>{`.${scopedClass} { transition: color 0.2s, background-color 0.2s, border-color 0.2s; }`}</style>
       {hoverCss && <style>{hoverCss}</style>}
       {as === "button" ? (
         <button
@@ -375,6 +452,15 @@ const NAME_COLOR_FIELD = colorField("Logged-in Name Color", [
   { label: "White", value: "#ffffff" },
   { label: "Gray", value: "#9ca3af" },
 ]);
+const SCROLLED_NAME_COLOR_FIELD = colorField(
+  "Logged-in Name Color (after scroll)",
+  [
+    { label: "Same as normal", value: "same" },
+    { label: "Dark", value: "#1e293b" },
+    { label: "White", value: "#ffffff" },
+    { label: "Gray", value: "#9ca3af" },
+  ],
+);
 
 export const ButtonBlock = {
   label: "Button",
@@ -388,6 +474,7 @@ export const ButtonBlock = {
         signOutLabel: SIGN_OUT_LABEL_FIELD,
         avatarColor: AVATAR_COLOR_FIELD,
         nameColor: NAME_COLOR_FIELD,
+        scrolledNameColor: SCROLLED_NAME_COLOR_FIELD,
       };
     }
     return STATIC_BUTTON_FIELDS;
@@ -399,6 +486,7 @@ export const ButtonBlock = {
     signOutLabel: "Sign Out",
     avatarColor: "#2563eb",
     nameColor: "#1e293b",
+    scrolledNameColor: "same",
   },
   render: function ButtonBlockRender(props) {
     const {
@@ -408,6 +496,8 @@ export const ButtonBlock = {
       signOutLabel,
       avatarColor,
       nameColor,
+      scrolledNameColor,
+      scrollThreshold = 10,
       align,
       margin,
     } = props;
@@ -419,6 +509,10 @@ export const ButtonBlock = {
     const [showSignIn, setShowSignIn] = useState(false);
     const [showUserMenu, setShowUserMenu] = useState(false);
     const [menuPos, setMenuPos] = useState({ top: 0, left: 0 });
+    const userWrapRef = useRef(null);
+    // Only the logged-in branch below attaches userWrapRef (the other
+    // two branches render ButtonRender, which tracks scroll itself).
+    const scrolled = useScrolled(userWrapRef, scrollThreshold, !!session);
 
     if (!isAuthButton) {
       return <ButtonRender {...props} as="link" />;
@@ -443,9 +537,13 @@ export const ButtonBlock = {
     const scopedClass = `pb-button-${id}`;
     const wrapClass = `${scopedClass}-wrap`;
     const resolvedAvatar = resolveColor(avatarColor, themeColors);
-    const resolvedName = isInheritColor(nameColor)
+    const activeNameColor =
+      scrolled && !isSameColor(scrolledNameColor)
+        ? scrolledNameColor
+        : nameColor;
+    const resolvedName = isInheritColor(activeNameColor)
       ? "var(--pb-scroll-text-color, #1e293b)"
-      : resolveColor(nameColor, themeColors);
+      : resolveColor(activeNameColor, themeColors);
     const role = session?.user?.role;
     const dashboardHref =
       role === "admin" || role === "teacher" || role === "moderator"
@@ -481,7 +579,7 @@ export const ButtonBlock = {
         />
         {/* Phones: avatar only, hide the name. */}
         <style>{`@media (max-width: 767px) { .${scopedClass}-name { display: none; } }`}</style>
-        <div className={wrapClass}>
+        <div className={wrapClass} ref={userWrapRef}>
           <div className={scopedClass}>
             <button
               type="button"
@@ -533,6 +631,7 @@ export const ButtonBlock = {
                   color: resolvedName,
                   fontWeight: 700,
                   fontSize: "0.8125rem",
+                  transition: "color 0.2s",
                 }}
               >
                 {session.user?.name?.split(" ")[0]}

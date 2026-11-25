@@ -19,7 +19,6 @@ export const RESERVED_SLUGS = [
   "band-calculator",
   "blog",
   "courses",
-  "events",
   "guides",
   "login",
   "mock-test",

@@ -3,7 +3,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { TEXT_ALIGN_PRESETS, TEXT_SIZE_PRESETS } from "../fields/flexibleSize";
 import { responsiveField } from "../fields/responsiveField";
 import { colorField, resolveColor } from "../fields/colorField";
@@ -41,6 +41,12 @@ import { useThemeColors } from "../theme/ThemeColorsContext";
 // level. In practice 3 levels covers effectively every real site nav.
 // Level 3+ opens as a flyout to the RIGHT of its level-2 parent
 // (standard nested-submenu pattern), not below.
+//
+// SCROLL COLORS: the Menu detects scrolling ITSELF (window scroll
+// listener) and swaps between the "normal" and "after scroll" colors.
+// It no longer depends on a parent Section setting the
+// --pb-scroll-text-color / --pb-scroll-hover-color CSS variables
+// (those still work if "Inherit" is chosen, for backwards compat).
 
 function Flyout({ items, position, onClose }) {
   const [activeIndex, setActiveIndex] = useState(null);
@@ -366,6 +372,24 @@ export const Menu = {
       { label: "White", value: "#ffffff" },
       { label: "Red accent", value: "#f87171" },
     ]),
+    scrolledTextColor: colorField("Text Color (after scroll)", [
+      { label: "Same as normal", value: "same" },
+      { label: "Dark", value: "#374151" },
+      { label: "White", value: "#ffffff" },
+      { label: "Gray", value: "#9ca3af" },
+      { label: "Brand blue", value: "#2563eb" },
+    ]),
+    scrolledHoverColor: colorField("Hover / Active Color (after scroll)", [
+      { label: "Same as normal", value: "same" },
+      { label: "Brand blue", value: "#2563eb" },
+      { label: "White", value: "#ffffff" },
+      { label: "Red accent", value: "#f87171" },
+    ]),
+    scrollThreshold: {
+      type: "number",
+      label: "Scroll distance before color changes (px)",
+      min: 0,
+    },
     fontSize: responsiveField("Font Size", TEXT_SIZE_PRESETS),
     gap: {
       type: "select",
@@ -394,6 +418,9 @@ export const Menu = {
     mobileMode: "toggle",
     textColor: "#374151",
     hoverColor: "#2563eb",
+    scrolledTextColor: "same",
+    scrolledHoverColor: "same",
+    scrollThreshold: 10,
     fontSize: { desktop: "0.9375rem" },
     gap: "20px",
     blockAlign: { desktop: "left" },
@@ -413,6 +440,9 @@ export const Menu = {
     mobileMode = "toggle",
     textColor,
     hoverColor,
+    scrolledTextColor,
+    scrolledHoverColor,
+    scrollThreshold = 10,
     fontSize,
     gap,
     blockAlign,
@@ -424,27 +454,51 @@ export const Menu = {
     const [mobileTop, setMobileTop] = useState(0);
     const [openDropdown, setOpenDropdown] = useState(null);
     const [dropdownPos, setDropdownPos] = useState({ top: 0, left: 0 });
+    const [scrolled, setScrolled] = useState(false);
+    const rootRef = useRef(null);
+
+    // Detect scrolling. Uses the element's own window so it also works
+    // inside Puck's editor iframe, and runs once on mount so a page that
+    // loads already scrolled (refresh mid-page) gets the right color.
+    useEffect(() => {
+      const win = rootRef.current?.ownerDocument?.defaultView || window;
+      const limit = Number(scrollThreshold) || 0;
+      const onScroll = () => setScrolled(win.scrollY > limit);
+      onScroll();
+      win.addEventListener("scroll", onScroll, { passive: true });
+      return () => win.removeEventListener("scroll", onScroll);
+    }, [scrollThreshold]);
 
     const scopedClass = `pb-menu-${id}`;
     const wrapClass = `${scopedClass}-wrap`;
-    // colorField's "Inherit" preset is stored as {type:"custom",
-    // value:"inherit"} (colorField always wraps preset selections in
-    // this shape), NOT the plain string "inherit" — comparing the raw
-    // prop directly against "inherit" silently fails and falls through
-    // to resolveColor(), which then returns the literal CSS keyword
-    // `inherit` (a real but unrelated CSS value meaning "inherit from
-    // parent element") instead of ever reading the intended variable.
+    // colorField's presets are stored as {type:"custom", value:"..."}
+    // (colorField always wraps preset selections in this shape), NOT as
+    // plain strings — so every preset check must look at `.value` too.
     const isInherit = (v) =>
       v === "inherit" || (v && typeof v === "object" && v.value === "inherit");
-    const resolvedText = isInherit(textColor)
+    const isSame = (v) =>
+      !v || v === "same" || (typeof v === "object" && v.value === "same");
+
+    const baseText = isInherit(textColor)
       ? "var(--pb-scroll-text-color, #374151)"
       : resolveColor(textColor, themeColors);
-    const resolvedHover = isInherit(hoverColor)
+    const baseHover = isInherit(hoverColor)
       ? "var(--pb-scroll-hover-color, #2563eb)"
       : resolveColor(hoverColor, themeColors);
+
+    const resolvedText =
+      scrolled && !isSame(scrolledTextColor)
+        ? resolveColor(scrolledTextColor, themeColors)
+        : baseText;
+    const resolvedHover =
+      scrolled && !isSame(scrolledHoverColor)
+        ? resolveColor(scrolledHoverColor, themeColors)
+        : baseHover;
+
     // The mobile panel always has a white background, so its links must
     // be dark regardless of the header's (possibly white) text color.
-    const panelHover = isInherit(hoverColor) ? "#2563eb" : resolvedHover;
+    const panelHover =
+      isInherit(hoverColor) && !scrolled ? "#2563eb" : resolvedHover;
     const safeItems = Array.isArray(items) ? items : [];
     // "inline": never collapse into a hamburger — the items stay visible
     // (and wrap) on phones. Used for footer menus.
@@ -512,7 +566,7 @@ export const Menu = {
         />
         <style>{scopedCss}</style>
         <div className={wrapClass}>
-          <div className={scopedClass}>
+          <div className={scopedClass} ref={rootRef}>
             {/* Desktop nav */}
             <nav
               className={`${scopedClass}-desktop`}
@@ -600,6 +654,7 @@ export const Menu = {
                 color: resolvedText,
                 background: "transparent",
                 cursor: "pointer",
+                transition: "color 0.2s, border-color 0.2s",
               }}
               aria-label="Toggle menu"
               aria-expanded={mobileOpen}

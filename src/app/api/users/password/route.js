@@ -5,9 +5,8 @@ import bcrypt from "bcryptjs";
 
 export async function PATCH(req) {
   try {
-    const session = await auth();
-    if (!session)
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const { error } = await requireRole(["admin"]);
+    if (error) return error;
 
     const { currentPassword, newPassword } = await req.json();
 

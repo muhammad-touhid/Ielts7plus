@@ -1,24 +1,22 @@
 import prisma from "@/lib/prisma";
+import { getFilteredSubmissions } from "@/lib/form-submissions";
 import FormLabelFilter from "./FormLabelFilter";
 import SearchBar from "./SearchBar";
+import DateFilter from "./DateFilter";
+import ExportControls, { SelectAllCheckbox } from "./ExportControls";
+import Pagination from "./Pagination";
 import SubmissionDetailsModal from "./SubmissionDetailsModal";
 import DeleteSubmissionButton from "./DeleteSubmissionButton";
 
 export const dynamic = "force-dynamic";
 
-// Field keys are stored as slugified-label + index (e.g. "full-name-0")
-// by the Form widget. This strips the trailing index so we can match
-// on the semantic part of the key regardless of which position that
-// field happened to be in on a given form.
+const PAGE_SIZES = [10, 25, 50, 100];
+const DEFAULT_PAGE_SIZE = 25;
+
 function cleanKey(key) {
   return key.replace(/-\d+$/, "");
 }
 
-// Since every Form widget can define completely different fields,
-// there's no fixed "name" or "message" column in the DB — we find the
-// best-matching field by keyword instead. This only affects what's
-// shown in the table preview; the raw data (and the View All modal)
-// always shows everything exactly as submitted.
 function findByKeyword(data, keywords) {
   for (const [key, value] of Object.entries(data || {})) {
     const clean = cleanKey(key);
@@ -36,7 +34,8 @@ function truncateWords(text, maxWords = 9) {
 }
 
 export default async function AdminFormSubmissionsPage({ searchParams }) {
-  const { formLabel, q } = await searchParams;
+  const sp = await searchParams;
+  const { formLabel, q, from, to } = sp;
 
   const labelRows = await prisma.formSubmission.findMany({
     select: { formLabel: true },
@@ -45,30 +44,19 @@ export default async function AdminFormSubmissionsPage({ searchParams }) {
   });
   const labels = labelRows.map((r) => r.formLabel).filter(Boolean);
 
-  const where = !formLabel
-    ? {}
-    : formLabel === "__none__"
-      ? { formLabel: null }
-      : { formLabel };
+  const all = await getFilteredSubmissions({ formLabel, q, from, to });
 
-  let submissions = await prisma.formSubmission.findMany({
-    where,
-    orderBy: { createdAt: "desc" },
-  });
+  const pageSize = PAGE_SIZES.includes(Number(sp.pageSize))
+    ? Number(sp.pageSize)
+    : DEFAULT_PAGE_SIZE;
+  const total = all.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(Math.max(1, parseInt(sp.page, 10) || 1), totalPages);
+  const submissions = all.slice((page - 1) * pageSize, page * pageSize);
 
-  // Search runs across every submitted field value (not just
-  // name/phone/email specifically) since field keys vary per form —
-  // this naturally covers name, phone, and email as long as those are
-  // fields on the form, without needing to know each form's exact
-  // field set ahead of time.
-  if (q && q.trim()) {
-    const needle = q.trim().toLowerCase();
-    submissions = submissions.filter((sub) =>
-      Object.values(sub.data || {}).some((v) =>
-        String(v).toLowerCase().includes(needle),
-      ),
-    );
-  }
+  // Remounts the selection widgets whenever the page or filters change
+  const viewKey = [page, pageSize, formLabel, q, from, to].join("|");
+  const hasFilters = q || formLabel || from || to;
 
   return (
     <div className="flex flex-col gap-6">
@@ -82,10 +70,27 @@ export default async function AdminFormSubmissionsPage({ searchParams }) {
         </p>
       </div>
 
-      {/* Filter + Search bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-        <SearchBar />
-        <FormLabelFilter labels={labels} />
+      {/* Hidden form used by the download buttons (checkboxes and buttons
+          attach to it with the form="export-form" attribute) */}
+      <form
+        id="export-form"
+        method="post"
+        action="/api/form-submissions/export"
+      >
+        <input type="hidden" name="formLabel" value={formLabel || ""} />
+        <input type="hidden" name="q" value={q || ""} />
+        <input type="hidden" name="from" value={from || ""} />
+        <input type="hidden" name="to" value={to || ""} />
+      </form>
+
+      {/* Filters */}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <SearchBar />
+          <FormLabelFilter labels={labels} />
+        </div>
+        <DateFilter />
+        <ExportControls key={`export-${viewKey}`} total={total} />
       </div>
 
       {/* Table */}
@@ -95,6 +100,9 @@ export default async function AdminFormSubmissionsPage({ searchParams }) {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-100 bg-slate-50">
+                  <th className="px-6 py-4 w-10">
+                    <SelectAllCheckbox key={`all-${viewKey}`} />
+                  </th>
                   <th className="text-left px-6 py-4 text-xs font-bold text-slate-400 uppercase tracking-wider">
                     Full Name
                   </th>
@@ -130,6 +138,15 @@ export default async function AdminFormSubmissionsPage({ searchParams }) {
                       className="hover:bg-slate-50 transition-colors"
                     >
                       <td className="px-6 py-4">
+                        <input
+                          type="checkbox"
+                          name="ids"
+                          value={sub.id}
+                          form="export-form"
+                          className="w-4 h-4 accent-blue-600"
+                        />
+                      </td>
+                      <td className="px-6 py-4">
                         <p className="font-bold text-slate-800">
                           {name || <span className="text-slate-300">—</span>}
                         </p>
@@ -160,6 +177,7 @@ export default async function AdminFormSubmissionsPage({ searchParams }) {
                           day: "numeric",
                           month: "short",
                           year: "numeric",
+                          timeZone: "Asia/Dhaka",
                         })}
                       </td>
                       <td className="px-6 py-4">
@@ -180,13 +198,23 @@ export default async function AdminFormSubmissionsPage({ searchParams }) {
               No submissions found
             </p>
             <p className="text-xs text-slate-400">
-              {q || formLabel
-                ? "Try clearing your search or filter."
+              {hasFilters
+                ? "Try clearing your search or filters."
                 : "Responses from any Form widget will appear here."}
             </p>
           </div>
         )}
       </div>
+
+      {total > 0 && (
+        <Pagination
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          totalPages={totalPages}
+          pageSizes={PAGE_SIZES}
+        />
+      )}
     </div>
   );
 }

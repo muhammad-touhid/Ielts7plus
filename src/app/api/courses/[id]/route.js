@@ -22,9 +22,8 @@ export async function GET(req, { params }) {
 // PUT update course
 export async function PUT(req, { params }) {
   try {
-    const session = await auth();
-    if (!session)
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const { error } = await requireRole(["admin"]);
+    if (error) return error;
 
     const { id } = await params;
     const body = await req.json();

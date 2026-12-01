@@ -15,6 +15,7 @@ export default function SearchBar() {
     } else {
       params.delete("q");
     }
+    params.delete("page");
     router.push(`/admin/form-submissions?${params.toString()}`);
   }
 

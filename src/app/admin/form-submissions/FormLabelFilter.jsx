@@ -15,6 +15,7 @@ export default function FormLabelFilter({ labels }) {
     } else {
       params.delete("formLabel");
     }
+    params.delete("page");
     router.push(`/admin/form-submissions?${params.toString()}`);
   }
 
